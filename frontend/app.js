@@ -8,19 +8,28 @@ const API = "http://localhost:5050";
 // ── State ────────────────────────────────────────────────────────────────────
 let currentResult = null;
 let libraryData   = [];
+let showQuotes    = localStorage.getItem("reelgist.showQuotes") !== "false";
+let elapsedTimer  = null;
+let lastFocusedEl = null;
 
 // ── DOM refs ─────────────────────────────────────────────────────────────────
 const urlInput       = document.getElementById("url-input");
+const clearUrlBtn    = document.getElementById("clear-url-btn");
+const pasteBtn       = document.getElementById("paste-btn");
 const processBtn     = document.getElementById("process-btn");
 const urlError       = document.getElementById("url-error");
 const statusCard     = document.getElementById("status-card");
+const elapsedTimeEl  = document.getElementById("elapsed-time");
 const progressBar    = document.getElementById("progress-bar");
 const resultCard     = document.getElementById("result-card");
 const searchInput    = document.getElementById("search-input");
 const libraryGrid    = document.getElementById("library-grid");
 const reelCount      = document.getElementById("reel-count");
 const modalOverlay   = document.getElementById("modal-overlay");
+const modalBox       = document.getElementById("modal-box");
 const modalClose     = document.getElementById("modal-close");
+const toastEl        = document.getElementById("toast");
+let toastTimer       = null;
 
 // ── Init ─────────────────────────────────────────────────────────────────────
 document.addEventListener("DOMContentLoaded", () => {
@@ -30,6 +39,8 @@ document.addEventListener("DOMContentLoaded", () => {
   bindProcessForm();
   bindModal();
   bindSearch();
+  syncFromHash();
+  window.addEventListener("hashchange", syncFromHash);
 });
 
 // ── Service Worker ───────────────────────────────────────────────────────────
@@ -66,26 +77,76 @@ function extractInstagramUrl(text) {
   return match ? match[0] : null;
 }
 
-// ── Tab navigation ───────────────────────────────────────────────────────────
+// ── Tab navigation & hash routing ────────────────────────────────────────────
+function activateTab(tab, updateHash = true) {
+  document.querySelectorAll(".tab-btn, .bottom-nav-btn").forEach(b =>
+    b.classList.toggle("active", b.dataset.tab === tab));
+  document.querySelectorAll(".tab-pane").forEach(p =>
+    p.classList.toggle("active", p.id === `tab-${tab}`));
+  if (updateHash) {
+    const targetHash = tab === "library" ? "#library" : "";
+    if (window.location.hash !== targetHash) {
+      history.replaceState(null, "", targetHash || window.location.pathname + window.location.search);
+    }
+  }
+  if (tab === "library") return loadLibrary();
+  return Promise.resolve();
+}
+
 function bindTabs() {
-  document.querySelectorAll(".tab-btn").forEach(btn => {
-    btn.addEventListener("click", () => {
-      const tab = btn.dataset.tab;
-      document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
-      document.querySelectorAll(".tab-pane").forEach(p => p.classList.remove("active"));
-      btn.classList.add("active");
-      document.getElementById(`tab-${tab}`).classList.add("active");
-      if (tab === "library") loadLibrary();
-    });
+  document.querySelectorAll(".tab-btn, .bottom-nav-btn").forEach(btn => {
+    btn.addEventListener("click", () => activateTab(btn.dataset.tab));
   });
 }
 
+async function syncFromHash() {
+  const hash = window.location.hash;
+  if (hash === "#library") {
+    closeModal(false);
+    await activateTab("library", false);
+  } else if (hash.startsWith("#reel/")) {
+    const id = Number(hash.slice(6));
+    await activateTab("library", false);
+    const reel = libraryData.find(r => r.id === id);
+    if (reel) openModal(reel, false);
+  } else {
+    closeModal(false);
+    await activateTab("process", false);
+  }
+}
+
 // ── Process form ─────────────────────────────────────────────────────────────
+function syncClearBtn() {
+  clearUrlBtn.classList.toggle("hidden", !urlInput.value);
+}
+
 function bindProcessForm() {
   processBtn.addEventListener("click", handleProcess);
+  urlInput.addEventListener("input", syncClearBtn);
   urlInput.addEventListener("keydown", e => {
     if (e.key === "Enter") handleProcess();
   });
+  clearUrlBtn.addEventListener("click", () => {
+    urlInput.value = "";
+    urlError.classList.add("hidden");
+    syncClearBtn();
+    urlInput.focus();
+  });
+  pasteBtn.addEventListener("click", async () => {
+    try {
+      const text = await navigator.clipboard.readText();
+      if (text) {
+        urlInput.value = extractInstagramUrl(text) || text.trim();
+        urlError.classList.add("hidden");
+        syncClearBtn();
+      }
+      urlInput.focus();
+    } catch {
+      showUrlError("Clipboard access denied — paste directly into the box.");
+      urlInput.focus();
+    }
+  });
+  syncClearBtn();
 }
 
 let processing = false;
@@ -146,47 +207,62 @@ function showUrlError(msg) {
 
 function showStatus(show) {
   statusCard.classList.toggle("hidden", !show);
+  if (elapsedTimer) {
+    clearInterval(elapsedTimer);
+    elapsedTimer = null;
+  }
   if (show) {
-    ["step-download","step-transcribe","step-summarize","step-done"].forEach(s =>
-      setStep(s, "idle")
-    );
-    setProgress(0);
+    const startedAt = Date.now();
+    elapsedTimeEl.textContent = "0s";
+    elapsedTimer = setInterval(() => {
+      const secs = Math.floor((Date.now() - startedAt) / 1000);
+      elapsedTimeEl.textContent = `${secs}s`;
+    }, 1000);
   }
-}
-
-function setStep(id, state) {
-  const el = document.getElementById(id);
-  if (!el) return;
-  el.classList.remove("active", "done", "error");
-  if (state !== "idle") el.classList.add(state);
-  const stateEl = el.querySelector(".step-state");
-  if (stateEl) {
-    stateEl.textContent = state === "done" ? "✓" : state === "active" ? "…" : "";
-  }
-}
-
-function setProgress(pct) {
-  progressBar.style.width = pct + "%";
 }
 
 // ── Result rendering ──────────────────────────────────────────────────────────
+function bindThumbFallback(imgEl) {
+  imgEl.onerror = () => {
+    const ph = document.createElement("div");
+    ph.className = imgEl.classList.contains("lib-thumb") ? "lib-thumb thumb-fallback" : "reel-thumb thumb-fallback";
+    ph.textContent = "🎬";
+    imgEl.replaceWith(ph);
+  };
+}
+
 function renderResult(data) {
-  document.getElementById("reel-thumb").src       = data.thumbnail || "";
-  document.getElementById("reel-thumb").style.display = data.thumbnail ? "" : "none";
-  document.getElementById("reel-title").textContent    = data.title || "Instagram Reel";
-  document.getElementById("reel-uploader").textContent = data.uploader ? `@${data.uploader}` : "";
-  document.getElementById("reel-duration").textContent = metaLine(data);
+  const metaEl = resultCard.querySelector(".reel-meta");
+  const thumbHtml = data.thumbnail
+    ? `<img id="reel-thumb" class="reel-thumb" src="${escHtml(data.thumbnail)}" alt="thumbnail" loading="lazy" />`
+    : `<div class="reel-thumb thumb-fallback">🎬</div>`;
+  metaEl.innerHTML = `
+    ${thumbHtml}
+    <div class="reel-info">
+      <div id="reel-title" class="reel-title">${escHtml(data.title || "Instagram Reel")}</div>
+      <div id="reel-uploader" class="reel-uploader">${data.uploader ? `@${escHtml(data.uploader)}` : ""}</div>
+      <div id="reel-duration" class="reel-duration">${escHtml(metaLine(data))}</div>
+    </div>
+  `;
+  const thumbImg = document.getElementById("reel-thumb");
+  if (thumbImg) bindThumbFallback(thumbImg);
+
+  document.getElementById("cached-badge").classList.toggle("hidden", !data.cached);
 
   // Gist card (falls back to plain summary text for older reels)
-  renderCard(document.getElementById("summary-content"), data, "transcript-content");
+  const summaryEl = document.getElementById("summary-content");
+  renderCard(summaryEl, data, "transcript-content");
+  bindQuotesToggle(document.getElementById("toggle-quotes-btn"), summaryEl);
   document.getElementById("truncated-note").classList.toggle("hidden", !data.truncated);
 
   // Transcript
   renderTranscriptBlock("transcript-content", data);
 
-  // Copy button
+  // Copy buttons
   const copyBtn = document.getElementById("copy-summary-btn");
   copyBtn.onclick = () => copyText(data.summary, copyBtn);
+  const copyMdBtn = document.getElementById("copy-md-btn");
+  copyMdBtn.onclick = () => copyText(cardToMarkdown(data), copyMdBtn);
 
   // Open link
   document.getElementById("open-reel-link").href = data.url;
@@ -221,7 +297,63 @@ function unverifiedBadge(item) {
 }
 
 function evidenceLine(item) {
-  return item.evidence ? `<div class="gist-evidence">“${escHtml(item.evidence)}”</div>` : "";
+  if (!item.evidence) return "";
+  const clickable = typeof item.t === "number" ? ` data-t="${item.t}" title="Jump to quote in transcript"` : "";
+  return `<div class="gist-evidence${clickable ? " clickable" : ""}"${clickable}>“${escHtml(item.evidence)}”</div>`;
+}
+
+function bindQuotesToggle(btn, container) {
+  if (!btn || !container) return;
+  const apply = () => {
+    container.classList.toggle("hide-quotes", !showQuotes);
+    btn.textContent = showQuotes ? "💬 Hide quotes" : "💬 Show quotes";
+  };
+  apply();
+  btn.onclick = () => {
+    showQuotes = !showQuotes;
+    localStorage.setItem("reelgist.showQuotes", String(showQuotes));
+    document.querySelectorAll("#toggle-quotes-btn, #modal-toggle-quotes-btn").forEach(b => {
+      b.textContent = showQuotes ? "💬 Hide quotes" : "💬 Show quotes";
+    });
+    document.querySelectorAll("#summary-content, #modal-summary").forEach(c => {
+      c.classList.toggle("hide-quotes", !showQuotes);
+    });
+  };
+}
+
+function cardToMarkdown(data) {
+  const title = data.title || "Instagram Reel";
+  const by = data.uploader ? ` by @${data.uploader}` : "";
+  const lines = [`# ${title}${by}`, "", `Source: ${data.url}`];
+  const card = data.card;
+  if (!card) {
+    lines.push("", data.summary || "");
+    return lines.join("\n");
+  }
+  lines.push("", `**TL;DR:** ${card.tldr}`);
+  const ts = t => (typeof t === "number" ? ` \`[${formatTime(t)}]\`` : "");
+  if (card.steps?.length) {
+    lines.push("", "## Steps", ...card.steps.map((s, i) => `${i + 1}. ${s.text}${ts(s.t)}`));
+  }
+  if (card.tools?.length) {
+    lines.push("", "## Tools & Resources", ...card.tools.map(t => `- **${t.name}** — ${t.what}${ts(t.t)}`));
+  }
+  if (card.snippets?.length) {
+    lines.push("", "## Prompts & Commands");
+    card.snippets.forEach(sn => {
+      lines.push("", `*${SNIPPET_LABELS[sn.kind] || "Snippet"}*${ts(sn.t)}`, "```", sn.text, "```");
+    });
+  }
+  if (card.insights?.length) {
+    lines.push("", "## Insights", ...card.insights.map(s => `- ${s.text}${ts(s.t)}`));
+  }
+  if (card.warnings?.length) {
+    lines.push("", "## Warnings", ...card.warnings.map(s => `- ${s.text}${ts(s.t)}`));
+  }
+  if (card.missing?.length) {
+    lines.push("", "## What's Missing", ...card.missing.map(m => `- ${m}`));
+  }
+  return lines.join("\n");
 }
 
 function itemList(items, ordered) {
@@ -276,7 +408,7 @@ function renderCard(container, data, transcriptId) {
 
   container.innerHTML = html;
 
-  container.querySelectorAll(".ts-chip").forEach(btn =>
+  container.querySelectorAll(".ts-chip, .gist-evidence.clickable").forEach(btn =>
     btn.addEventListener("click", () => jumpToTime(transcriptId, parseFloat(btn.dataset.t))));
   container.querySelectorAll(".snippet-copy").forEach(btn =>
     btn.addEventListener("click", () => copyText(card.snippets[+btn.dataset.i].text, btn)));
@@ -375,24 +507,50 @@ function renderLibrary(reels) {
     return;
   }
 
-  reels.forEach(reel => {
+  reels.forEach((reel, idx) => {
     const card = document.createElement("div");
     card.className = "library-card";
+    card.style.setProperty("--i", idx);
+    card.tabIndex = 0;
+    card.setAttribute("role", "button");
+    card.setAttribute("aria-label", `Open ${reel.title || "Instagram Reel"}`);
+
+    const previewText = reel.card?.tldr || stripEmoji(reel.summary || "");
+    const pills = [];
+    if (reel.language && !["en", "english"].includes(reel.language)) {
+      pills.push(`<span class="lib-pill">🌐 ${escHtml(reel.language)}</span>`);
+    }
+    if (reel.card?.tools?.length) {
+      pills.push(`<span class="lib-pill">🧰 ${reel.card.tools.length} tool${reel.card.tools.length > 1 ? "s" : ""}</span>`);
+    }
+    if (reel.card?.snippets?.length) {
+      pills.push(`<span class="lib-pill">⌨️ ${reel.card.snippets.length}</span>`);
+    }
+
     card.innerHTML = `
       <div class="lib-thumb-wrap">
         ${reel.thumbnail
           ? `<img class="lib-thumb" src="${escHtml(reel.thumbnail)}" alt="" loading="lazy" />`
-          : `<div class="lib-thumb" style="background:var(--bg3)"></div>`}
+          : `<div class="lib-thumb thumb-fallback">🎬</div>`}
         ${reel.duration ? `<span class="lib-duration-badge">${formatDuration(reel.duration)}</span>` : ""}
       </div>
       <div class="lib-body">
         <div class="lib-title">${escHtml(reel.title || "Instagram Reel")}</div>
         ${reel.uploader ? `<div class="lib-uploader">@${escHtml(reel.uploader)}</div>` : ""}
-        <div class="lib-preview">${escHtml(stripEmoji(reel.summary || "").slice(0, 200))}</div>
+        <div class="lib-preview">${escHtml(previewText.slice(0, 200))}</div>
+        ${pills.length ? `<div class="lib-pills">${pills.join("")}</div>` : ""}
         <div class="lib-date">${formatDate(reel.created_at)}</div>
       </div>
     `;
+    const img = card.querySelector("img.lib-thumb");
+    if (img) bindThumbFallback(img);
     card.addEventListener("click", () => openModal(reel));
+    card.addEventListener("keydown", e => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        openModal(reel);
+      }
+    });
     libraryGrid.appendChild(card);
   });
 }
@@ -422,21 +580,59 @@ function bindModal() {
   document.addEventListener("keydown", e => {
     if (e.key === "Escape") closeModal();
   });
+
+  // Swipe down to dismiss bottom sheet on mobile
+  let startY = null;
+  let deltaY = 0;
+  modalBox.addEventListener("touchstart", e => {
+    if (modalBox.scrollTop <= 0 && e.touches.length === 1) {
+      startY = e.touches[0].clientY;
+      deltaY = 0;
+      modalBox.style.transition = "none";
+    }
+  }, { passive: true });
+  modalBox.addEventListener("touchmove", e => {
+    if (startY === null) return;
+    deltaY = e.touches[0].clientY - startY;
+    if (deltaY > 0 && modalBox.scrollTop <= 0) {
+      modalBox.style.transform = `translateY(${deltaY}px)`;
+    }
+  }, { passive: true });
+  modalBox.addEventListener("touchend", () => {
+    if (startY === null) return;
+    modalBox.style.transition = "";
+    if (deltaY > 90) {
+      modalBox.style.transform = "";
+      closeModal();
+    } else {
+      modalBox.style.transform = "";
+    }
+    startY = null;
+    deltaY = 0;
+  });
 }
 
-function openModal(reel) {
+function openModal(reel, updateHash = true) {
+  lastFocusedEl = document.activeElement;
   // Meta
   document.getElementById("modal-meta").innerHTML = `
-    ${reel.thumbnail ? `<img class="reel-thumb" src="${escHtml(reel.thumbnail)}" alt="" />` : ""}
+    ${reel.thumbnail
+      ? `<img id="modal-thumb" class="reel-thumb" src="${escHtml(reel.thumbnail)}" alt="" />`
+      : `<div class="reel-thumb thumb-fallback">🎬</div>`}
     <div class="reel-info">
       <div class="reel-title">${escHtml(reel.title || "Instagram Reel")}</div>
       ${reel.uploader ? `<div class="reel-uploader">@${escHtml(reel.uploader)}</div>` : ""}
       ${metaLine(reel) ? `<div class="reel-duration">${escHtml(metaLine(reel))}</div>` : ""}
     </div>
   `;
+  const modalThumb = document.getElementById("modal-thumb");
+  if (modalThumb) bindThumbFallback(modalThumb);
 
   // Gist card
-  renderCard(document.getElementById("modal-summary"), reel, "modal-transcript");
+  const modalSummaryEl = document.getElementById("modal-summary");
+  renderCard(modalSummaryEl, reel, "modal-transcript");
+  bindQuotesToggle(document.getElementById("modal-toggle-quotes-btn"), modalSummaryEl);
+  document.getElementById("modal-truncated-note").classList.toggle("hidden", !reel.truncated);
 
   // Transcript
   renderTranscriptBlock("modal-transcript", reel);
@@ -444,26 +640,55 @@ function openModal(reel) {
   // Buttons
   const copyBtn = document.getElementById("modal-copy-btn");
   copyBtn.onclick = () => copyText(reel.summary, copyBtn);
+  const copyMdBtn = document.getElementById("modal-copy-md-btn");
+  copyMdBtn.onclick = () => copyText(cardToMarkdown(reel), copyMdBtn);
 
   document.getElementById("modal-open-link").href = reel.url;
 
   const delBtn = document.getElementById("modal-delete-btn");
   delBtn.onclick = () => deleteReel(reel.id);
 
+  if (updateHash && reel.id) {
+    history.replaceState(null, "", `#reel/${reel.id}`);
+  }
+
   modalOverlay.classList.remove("hidden");
   document.body.style.overflow = "hidden";
+  modalClose.focus();
 }
 
-function closeModal() {
+function closeModal(updateHash = true) {
+  if (modalOverlay.classList.contains("hidden")) return;
   modalOverlay.classList.add("hidden");
   document.body.style.overflow = "";
+  if (updateHash && window.location.hash.startsWith("#reel/")) {
+    history.replaceState(null, "", "#library");
+  }
+  if (lastFocusedEl && typeof lastFocusedEl.focus === "function") {
+    lastFocusedEl.focus();
+    lastFocusedEl = null;
+  }
 }
 
 async function deleteReel(id) {
   if (!confirm("Delete this reel from your library?")) return;
-  await fetch(`${API}/api/library/${id}`, { method: "DELETE" });
-  closeModal();
-  loadLibrary();
+  try {
+    const res = await fetch(`${API}/api/library/${id}`, { method: "DELETE" });
+    if (!res.ok) throw new Error(`Delete failed (${res.status})`);
+    closeModal();
+    showToast("Removed from library");
+    loadLibrary();
+  } catch (err) {
+    showToast(`Could not delete reel: ${err.message}`);
+  }
+}
+
+function showToast(message) {
+  if (!toastEl) return;
+  toastEl.textContent = message;
+  toastEl.classList.remove("hidden");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toastEl.classList.add("hidden"), 2400);
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -502,16 +727,19 @@ function stripEmoji(str) {
 }
 
 async function copyText(text, btn) {
+  const originalLabel = btn ? (btn.dataset.label || btn.textContent) : "";
+  if (btn && !btn.dataset.label) btn.dataset.label = originalLabel;
   try {
     await navigator.clipboard.writeText(text || "");
     if (btn) {
       btn.textContent = "✓ Copied!";
       btn.classList.add("copied");
       setTimeout(() => {
-        btn.textContent = "📋 Copy";
+        btn.textContent = originalLabel;
         btn.classList.remove("copied");
       }, 2000);
     }
+    showToast("Copied to clipboard");
   } catch {
     // fallback
     const ta = document.createElement("textarea");

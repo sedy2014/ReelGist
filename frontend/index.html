@@ -11,16 +11,19 @@
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
+  <!-- ── Ambient backdrop ── -->
+  <div class="ambient-glow" aria-hidden="true"></div>
+
   <!-- ── Header ── -->
   <header class="app-header">
     <div class="header-inner">
       <div class="logo">
-        <span class="logo-icon">📖</span>
+        <span class="logo-badge" aria-hidden="true">📖</span>
         <span class="logo-text">ReelGist</span>
       </div>
-      <nav class="tab-nav">
-        <button class="tab-btn active" data-tab="process">➕ New</button>
-        <button class="tab-btn" data-tab="library">📚 Library</button>
+      <nav class="tab-nav" aria-label="Primary">
+        <button class="tab-btn active" data-tab="process" type="button">✨ New</button>
+        <button class="tab-btn" data-tab="library" type="button">📚 Library</button>
       </nav>
     </div>
   </header>
@@ -35,45 +38,36 @@
         <p class="card-subtitle">Paste an Instagram Reel URL below.</p>
 
         <div class="url-row">
-          <input
-            id="url-input"
-            type="url"
-            placeholder="https://www.instagram.com/reel/..."
-            autocomplete="off"
-            spellcheck="false"
-          />
-          <button id="process-btn" class="btn-primary">Analyse</button>
+          <div class="url-input-wrap">
+            <input
+              id="url-input"
+              type="url"
+              placeholder="https://www.instagram.com/reel/..."
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <button id="clear-url-btn" class="input-icon-btn hidden" type="button" title="Clear URL" aria-label="Clear URL">✕</button>
+          </div>
+          <button id="paste-btn" class="btn-secondary" type="button" title="Paste URL from clipboard">📋 Paste</button>
+          <button id="process-btn" class="btn-primary" type="button">Analyse</button>
         </div>
         <p id="url-error" class="error-msg hidden"></p>
       </div>
 
       <!-- Processing status -->
-      <div id="status-card" class="card status-card hidden">
-        <p class="status-text">Processing… downloading, transcribing and summarizing (usually 10–30 seconds).</p>
-        <div class="steps">
-          <div class="step" id="step-download">
-            <span class="step-icon">⬇️</span>
-            <span class="step-label">Downloading reel…</span>
-            <span class="step-state"></span>
-          </div>
-          <div class="step" id="step-transcribe">
-            <span class="step-icon">🎙️</span>
-            <span class="step-label">Transcribing audio…</span>
-            <span class="step-state"></span>
-          </div>
-          <div class="step" id="step-summarize">
-            <span class="step-icon">🤖</span>
-            <span class="step-label">Summarizing with AI…</span>
-            <span class="step-state"></span>
-          </div>
-          <div class="step" id="step-done">
-            <span class="step-icon">✅</span>
-            <span class="step-label">Done!</span>
-            <span class="step-state"></span>
-          </div>
+      <div id="status-card" class="card status-card hidden" aria-live="polite">
+        <div class="status-row">
+          <span class="status-spinner" aria-hidden="true"></span>
+          <p class="status-text">Extracting audio, transcribing &amp; building gist card…</p>
+          <span id="elapsed-time" class="elapsed-time">0s</span>
         </div>
         <div class="progress-bar-wrap">
           <div id="progress-bar" class="progress-bar"></div>
+        </div>
+        <div class="skeleton-wrap" aria-hidden="true">
+          <div class="skeleton-line w-70"></div>
+          <div class="skeleton-line w-90"></div>
+          <div class="skeleton-line w-55"></div>
         </div>
       </div>
 
@@ -91,8 +85,15 @@
 
         <!-- Summary -->
         <div class="section-head">
-          <span>🧠 Gist</span>
-          <button class="copy-btn" id="copy-summary-btn" title="Copy summary">📋 Copy</button>
+          <span class="section-title-group">
+            <span>🧠 Gist</span>
+            <span id="cached-badge" class="cached-badge hidden" title="Loaded from your local library">⚡ From Library</span>
+          </span>
+          <div class="section-actions">
+            <button class="copy-btn" id="toggle-quotes-btn" type="button" title="Show or hide transcript quotes">💬 Hide quotes</button>
+            <button class="copy-btn" id="copy-md-btn" type="button" title="Copy as Markdown">⬇️ Markdown</button>
+            <button class="copy-btn" id="copy-summary-btn" type="button" title="Copy summary">📋 Copy</button>
+          </div>
         </div>
         <p id="truncated-note" class="error-msg hidden">⚠️ This transcript was very long, so only the first part was summarized.</p>
         <div id="summary-content" class="summary-content"></div>
@@ -128,15 +129,33 @@
 
   </main>
 
-  <!-- ── Reel Detail Modal ── -->
+  <!-- ── Mobile Bottom Nav ── -->
+  <nav class="bottom-nav" aria-label="Mobile navigation">
+    <button class="bottom-nav-btn active" data-tab="process" type="button">
+      <span class="bnav-icon" aria-hidden="true">✨</span>
+      <span class="bnav-label">New</span>
+    </button>
+    <button class="bottom-nav-btn" data-tab="library" type="button">
+      <span class="bnav-icon" aria-hidden="true">📚</span>
+      <span class="bnav-label">Library</span>
+    </button>
+  </nav>
+
+  <!-- ── Reel Detail Modal / Bottom Sheet ── -->
   <div id="modal-overlay" class="modal-overlay hidden" role="dialog" aria-modal="true">
-    <div class="modal-box">
+    <div id="modal-box" class="modal-box">
+      <div class="sheet-handle" aria-hidden="true"></div>
       <button id="modal-close" class="modal-close" aria-label="Close">✕</button>
       <div id="modal-meta" class="reel-meta"></div>
       <div class="section-head">
         <span>🧠 Gist</span>
-        <button class="copy-btn" id="modal-copy-btn">📋 Copy</button>
+        <div class="section-actions">
+          <button class="copy-btn" id="modal-toggle-quotes-btn" type="button" title="Show or hide transcript quotes">💬 Hide quotes</button>
+          <button class="copy-btn" id="modal-copy-md-btn" type="button" title="Copy as Markdown">⬇️ Markdown</button>
+          <button class="copy-btn" id="modal-copy-btn" type="button">📋 Copy</button>
+        </div>
       </div>
+      <p id="modal-truncated-note" class="error-msg hidden">⚠️ This transcript was very long, so only the first part was summarized.</p>
       <div id="modal-summary" class="summary-content"></div>
       <details class="transcript-details" open>
         <summary class="transcript-toggle">🎙️ Full Transcript with Timestamps</summary>
@@ -150,6 +169,9 @@
       </div>
     </div>
   </div>
+
+  <!-- ── Toast ── -->
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
   <script src="app.js"></script>
 </body>
